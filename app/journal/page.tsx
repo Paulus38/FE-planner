@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAppData } from '@/hooks/use-app-data';
 import { supabase } from '@/lib/api';
-import { todayStr, dateStr, formatVietnameseDate } from '@/lib/scheduler';
+import { todayStr, dateStr, formatVietnameseDate, getWeekDates } from '@/lib/scheduler';
 import { JOURNAL_QUESTIONS } from '@/lib/constants';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -12,7 +12,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { Heart, Save, Calendar as CalendarIcon, CheckCircle2, Clock } from 'lucide-react';
+import { Heart, Save, Calendar as CalendarIcon, CheckCircle2, Clock, FileDown, FileSpreadsheet } from 'lucide-react';
+import { Document, HeadingLevel, Packer, Paragraph } from 'docx';
 import { toast } from 'sonner';
 import type { JournalEntry } from '@/lib/types';
 
@@ -29,7 +30,15 @@ export default function JournalPage() {
 
   const isToday = ds === todayStr();
   const hasContent = Object.values(form).some((v) => v && v.trim().length > 0);
-  const canComplete = hasContent && duration >= minMinutes;
+  const selectedWeek = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
+  const weekStart = dateStr(selectedWeek[0]);
+  const weekEnd = dateStr(selectedWeek[6]);
+  const weekEntries = useMemo(
+    () => journalEntries
+      .filter((entry) => entry.entry_date >= weekStart && entry.entry_date <= weekEnd)
+      .sort((a, b) => a.entry_date.localeCompare(b.entry_date)),
+    [journalEntries, weekStart, weekEnd]
+  );
 
   useEffect(() => {
     if (todayJournal) {
@@ -65,12 +74,7 @@ export default function JournalPage() {
   const last7Days = last30Days.slice(-7);
   const last7Completed = last7Days.filter((d) => d.completed).length;
 
-  async function handleSave(complete: boolean) {
-    if (complete && !canComplete) {
-      toast.error(`Cần ít nhất ${minMinutes} phút và nội dung để đánh dấu hoàn thành.`);
-      return;
-    }
-
+  async function handleSave() {
     setSaving(true);
     try {
       const data = {
@@ -83,7 +87,7 @@ export default function JournalPage() {
         want_to_change: form.want_to_change?.trim() || null,
         prayer: form.prayer?.trim() || null,
         duration_min: duration,
-        completed: complete,
+        completed: hasContent,
         updated_at: new Date().toISOString(),
       };
 
@@ -95,13 +99,86 @@ export default function JournalPage() {
         if (error) throw error;
       }
 
-      toast.success(complete ? 'Đã lưu và đánh dấu hoàn thành!' : 'Đã lưu nhật ký.');
+      toast.success(hasContent ? 'Đã lưu và đánh dấu hoàn thành!' : 'Đã lưu nhật ký.');
       refresh();
     } catch {
       toast.error('Không thể lưu nhật ký.');
     } finally {
       setSaving(false);
     }
+  }
+
+  async function exportJournal(entries: JournalEntry[], format: 'word' | 'excel', period: 'day' | 'week') {
+    if (entries.length === 0) {
+      toast.error('Không có nội dung nhật ký trong khoảng thời gian này.');
+      return;
+    }
+
+    const periodLabel = period === 'day' ? ds : `${weekStart}_${weekEnd}`;
+    const download = (blob: Blob, extension: string) => {
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `nhat-ky-${periodLabel}.${extension}`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    if (format === 'word') {
+      try {
+        const paragraphs = [
+          new Paragraph({ text: 'Nhật ký thiêng liêng', heading: HeadingLevel.TITLE }),
+          new Paragraph({ text: period === 'day' ? `Ngày ${ds}` : `Tuần ${weekStart} đến ${weekEnd}` }),
+        ];
+
+        for (const entry of entries) {
+          paragraphs.push(new Paragraph({
+            text: formatVietnameseDate(new Date(`${entry.entry_date}T00:00:00`)),
+            heading: HeadingLevel.HEADING_1,
+          }));
+          for (const question of JOURNAL_QUESTIONS) {
+            const value = entry[question.key as keyof JournalEntry];
+            if (typeof value !== 'string' || !value.trim()) continue;
+            paragraphs.push(new Paragraph({ text: question.label, heading: HeadingLevel.HEADING_2 }));
+            for (const line of value.split(/\r?\n/)) {
+              paragraphs.push(new Paragraph({ text: line || ' ' }));
+            }
+          }
+          paragraphs.push(new Paragraph({
+            text: `Thời gian: ${entry.duration_min} phút · Trạng thái: ${entry.completed ? 'Hoàn thành' : 'Chưa hoàn thành'}`,
+          }));
+        }
+
+        const document = new Document({ sections: [{ children: paragraphs }] });
+        download(await Packer.toBlob(document), 'docx');
+      } catch (error) {
+        console.error('Không thể xuất nhật ký Word:', error);
+        toast.error('Không thể tạo tệp Word.');
+      }
+      return;
+    }
+
+    const csvEscape = (value: string) => {
+      const safeValue = /^[\s]*[=+\-@]/.test(value) ? `'${value}` : value;
+      return `"${safeValue.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'Ngày',
+      ...JOURNAL_QUESTIONS.map((question) => question.label),
+      'Thời gian (phút)',
+      'Trạng thái',
+    ];
+    const rows = entries.map((entry) => [
+      entry.entry_date,
+      ...JOURNAL_QUESTIONS.map((question) => {
+        const value = entry[question.key as keyof JournalEntry];
+        return typeof value === 'string' ? value : '';
+      }),
+      String(entry.duration_min),
+      entry.completed ? 'Hoàn thành' : 'Chưa hoàn thành',
+    ]);
+    const csv = [headers, ...rows].map((row) => row.map(csvEscape).join(',')).join('\r\n');
+    download(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }), 'csv');
   }
 
   if (loading) {
@@ -115,8 +192,33 @@ export default function JournalPage() {
           <Heart className="h-6 w-6 text-pink-500" />
           Nhật ký thiêng liêng
         </h1>
-        <p className="mt-1 text-muted-foreground">Tối thiểu {minMinutes} phút mỗi ngày</p>
+        <p className="mt-1 text-muted-foreground">
+          Mục tiêu {minMinutes} phút mỗi ngày · lưu nhật ký có nội dung sẽ tự đánh dấu hoàn thành
+        </p>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Xuất nội dung nhật ký</CardTitle>
+          <CardDescription>
+            Xuất Word (.docx) hoặc bảng CSV tương thích với Excel theo ngày ({ds}) hoặc tuần ({weekStart} – {weekEnd}).
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={() => exportJournal(todayJournal ? [todayJournal] : [], 'word', 'day')}>
+            <FileDown className="h-4 w-4" /> Word theo ngày
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => exportJournal(todayJournal ? [todayJournal] : [], 'excel', 'day')}>
+            <FileSpreadsheet className="h-4 w-4" /> Excel (CSV) theo ngày
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => exportJournal(weekEntries, 'word', 'week')}>
+            <FileDown className="h-4 w-4" /> Word theo tuần
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => exportJournal(weekEntries, 'excel', 'week')}>
+            <FileSpreadsheet className="h-4 w-4" /> Excel (CSV) theo tuần
+          </Button>
+        </CardContent>
+      </Card>
 
       {/* Stats */}
       <div className="grid gap-4 sm:grid-cols-3">
@@ -143,7 +245,7 @@ export default function JournalPage() {
           <CardContent className="pt-6">
             <div className="flex items-center gap-2 text-muted-foreground">
               <Clock className="h-4 w-4" />
-              <span className="text-sm">Tối thiểu</span>
+              <span className="text-sm">Mục tiêu</span>
             </div>
             <p className="mt-2 text-2xl font-bold">{minMinutes} phút</p>
           </CardContent>
@@ -247,21 +349,11 @@ export default function JournalPage() {
               min={0}
             />
             <span className="text-sm text-muted-foreground">phút</span>
-            {duration < minMinutes && (
-              <span className="text-xs text-amber-600 dark:text-amber-400">
-                Cần tối thiểu {minMinutes} phút để hoàn thành
-              </span>
-            )}
           </div>
 
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={() => handleSave(false)} disabled={saving}>
-              <Save className="h-4 w-4" /> Lưu nháp
-            </Button>
-            <Button onClick={() => handleSave(true)} disabled={saving || !canComplete}>
-              <CheckCircle2 className="h-4 w-4" /> Lưu & Hoàn thành
-            </Button>
-          </div>
+          <Button onClick={handleSave} disabled={saving}>
+            <Save className="h-4 w-4" /> Lưu nhật ký
+          </Button>
         </CardContent>
       </Card>
 
