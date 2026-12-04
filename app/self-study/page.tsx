@@ -5,38 +5,39 @@ import { useAppData } from '@/hooks/use-app-data';
 import { supabase } from '@/lib/api';
 import {
   calcEnglishRatio,
-  calcEnglishRatioFromMinutes,
   smartPlan,
+  getPriorityPlanForWeekday,
   generateStudySessions,
   dateStr,
   todayStr,
   formatDuration,
   getWeekDates,
-  dateStr as toStr,
+  addDays,
 } from '@/lib/scheduler';
-import { SUBJECT_NAMES, SUBJECT_COLORS, WEEKDAY_NAMES, getSubjectName, getSubjectColor } from '@/lib/constants';
+import { WEEKDAY_NAMES, getSubjectName, getSubjectColor } from '@/lib/constants';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Sparkles, AlertTriangle, CheckCircle2, Wand2, BookOpen, Clock } from 'lucide-react';
+import { Sparkles, AlertTriangle, CheckCircle2, Wand2, Clock } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, Legend,
 } from 'recharts';
 
 export default function SelfStudyPage() {
-  const { settings, fixedActivities, scheduleEntries, sessions, tasks, subjects, loading, refresh } = useAppData();
+  const { settings, sessions, tasks, subjects, userConfig, loading, refresh } = useAppData();
   const [generating, setGenerating] = useState(false);
 
   const today = new Date();
   const ds = todayStr();
   const weekday = today.getDay();
 
-  const weekDates = useMemo(() => getWeekDates(today), []);
+  const weekDates = getWeekDates(today);
   const weekStartStr = dateStr(weekDates[0]);
   const weekEndStr = dateStr(weekDates[6]);
+  const planDates = Array.from({ length: 7 }, (_, index) => addDays(today, index));
 
   const weekSessions = useMemo(
     () => sessions.filter((s) => s.date >= weekStartStr && s.date <= weekEndStr),
@@ -49,6 +50,9 @@ export default function SelfStudyPage() {
     () => sessions.filter((s) => s.date === ds),
     [sessions, ds]
   );
+
+  const planDateStrings = new Set(planDates.map(dateStr));
+  const planSessions = sessions.filter((session) => planDateStrings.has(session.date));
 
   const todayRatio = useMemo(() => calcEnglishRatio(todaySessions), [todaySessions]);
 
@@ -96,24 +100,44 @@ export default function SelfStudyPage() {
     if (!settings) return;
     setGenerating(true);
     try {
-      const existing = sessions.filter((s) => s.date === ds && s.source === 'auto');
+      const planDateStrings = planDates.map(dateStr);
+      const existing = sessions.filter(
+        (session) =>
+          planDateStrings.includes(session.date) &&
+          session.source === 'auto' &&
+          session.status === 'planned'
+      );
       if (existing.length > 0) {
-        await supabase.from('study_sessions').delete().in('id', existing.map((s) => s.id));
+        const { error } = await supabase
+          .from('study_sessions')
+          .delete()
+          .in('id', existing.map((session) => session.id));
+        if (error) throw error;
       }
 
       const selfStudyStart = parseInt(settings.self_study_start.split(':')[0]) * 60 + parseInt(settings.self_study_start.split(':')[1]);
       const selfStudyEnd = parseInt(settings.self_study_end.split(':')[0]) * 60 + parseInt(settings.self_study_end.split(':')[1]);
-      const availableMin = selfStudyEnd - selfStudyStart - settings.break_duration_min;
-
-      const planned = smartPlan(availableMin, pendingTasks, weekday, settings.english_target_pct, subjects);
-      const newSessions = generateStudySessions(today, settings, planned);
+      const availableMin = Math.max(0, selfStudyEnd - selfStudyStart - settings.break_duration_min);
+      const weeklyPlan = userConfig.weekly_personal_study_plan as Record<string, unknown> | undefined;
+      const newSessions = planDates.flatMap((date) => {
+        const priorityPlan = getPriorityPlanForWeekday(
+          date.getDay(),
+          weeklyPlan,
+          subjects,
+          settings.session_duration_min
+        );
+        const planned = priorityPlan.length > 0
+          ? priorityPlan
+          : smartPlan(availableMin, pendingTasks, date.getDay(), settings.english_target_pct, subjects);
+        return generateStudySessions(date, settings, planned);
+      });
 
       if (newSessions.length > 0) {
         const { error } = await supabase.from('study_sessions').insert(newSessions);
         if (error) throw error;
       }
 
-      toast.success('Đã tạo kế hoạch tự học cho hôm nay!');
+      toast.success('Đã tạo lịch tự học 7 ngày theo kế hoạch ưu tiên!');
       refresh();
     } catch (err) {
       console.error(err);
@@ -135,11 +159,11 @@ export default function SelfStudyPage() {
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Tự học cá nhân</h1>
-          <p className="mt-1 text-muted-foreground">Quản lý thời gian tự học và tỷ lệ tiếng Anh</p>
+          <p className="mt-1 text-muted-foreground">Lịch 7 ngày được xếp theo kế hoạch ưu tiên từng ngày</p>
         </div>
         <Button onClick={handleGeneratePlan} disabled={generating}>
           <Wand2 className="h-4 w-4" />
-          {generating ? 'Đang tạo...' : 'Tạo lịch tự động'}
+          {generating ? 'Đang tạo...' : 'Xếp lịch 7 ngày'}
         </Button>
       </div>
 
@@ -184,46 +208,57 @@ export default function SelfStudyPage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle>Phiên học hôm nay</CardTitle>
-            <CardDescription>{WEEKDAY_NAMES[weekday]}, {today.getDate()}/{today.getMonth() + 1}</CardDescription>
+            <CardTitle>Lịch tự học 7 ngày</CardTitle>
+            <CardDescription>Các phiên học được xếp theo kế hoạch ưu tiên từng ngày</CardDescription>
           </CardHeader>
           <CardContent>
-            {todaySessions.length === 0 ? (
+            {planSessions.length === 0 ? (
               <div className="py-8 text-center">
-                <p className="text-sm text-muted-foreground mb-4">Chưa có phiên học nào.</p>
+                <p className="text-sm text-muted-foreground mb-4">Chưa có phiên học nào trong 7 ngày tới.</p>
                 <Button onClick={handleGeneratePlan} disabled={generating} variant="outline">
-                  <Sparkles className="h-4 w-4" /> Tạo kế hoạch ngay
+                  <Sparkles className="h-4 w-4" /> Xếp lịch 7 ngày
                 </Button>
               </div>
             ) : (
-              <div className="space-y-2">
-                {todaySessions.map((s) => {
-                  const color = getSubjectColor(subjects, s.subject_code);
+              <div className="space-y-4">
+                {planDates.map((date) => {
+                  const dateSessions = planSessions.filter((session) => session.date === dateStr(date));
+                  if (dateSessions.length === 0) return null;
                   return (
-                    <div
-                      key={s.id}
-                      className="flex items-center gap-3 rounded-lg border border-border p-3"
-                    >
-                      <div className="w-1.5 h-10 rounded-full" style={{ backgroundColor: color }} />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium truncate">{s.title}</p>
-                        <p className="text-xs text-muted-foreground flex items-center gap-1">
-                          <Clock className="h-3 w-3" />
-                          {s.start_time}–{s.end_time} · {formatDuration(s.planned_min)}
-                        </p>
-                      </div>
-                      {s.status === 'completed' ? (
-                        <Button size="sm" variant="outline" onClick={() => toggleSession(s.id, s.status)}>
-                          <CheckCircle2 className="h-4 w-4 text-green-600" /> Đã xong
-                        </Button>
-                      ) : s.status === 'skipped' ? (
-                        <Badge variant="secondary">Đã bỏ qua</Badge>
-                      ) : (
-                        <Button size="sm" variant="outline" onClick={() => toggleSession(s.id, s.status)}>
-                          Đánh dấu đã học
-                        </Button>
-                      )}
-                    </div>
+                    <section key={dateStr(date)} className="space-y-2">
+                      <h3 className="text-sm font-semibold">
+                        {WEEKDAY_NAMES[date.getDay()]}, {date.getDate()}/{date.getMonth() + 1}
+                      </h3>
+                      {dateSessions.map((s) => {
+                        const color = getSubjectColor(subjects, s.subject_code);
+                        return (
+                          <div
+                            key={s.id}
+                            className="flex items-center gap-3 rounded-lg border border-border p-3"
+                          >
+                            <div className="w-1.5 h-10 rounded-full" style={{ backgroundColor: color }} />
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm font-medium truncate">{s.title}</p>
+                              <p className="text-xs text-muted-foreground flex items-center gap-1">
+                                <Clock className="h-3 w-3" />
+                                {s.start_time}–{s.end_time} · {formatDuration(s.planned_min)}
+                              </p>
+                            </div>
+                            {s.status === 'completed' ? (
+                              <Button size="sm" variant="outline" onClick={() => toggleSession(s.id, s.status)}>
+                                <CheckCircle2 className="h-4 w-4 text-green-600" /> Đã xong
+                              </Button>
+                            ) : s.status === 'skipped' ? (
+                              <Badge variant="secondary">Đã bỏ qua</Badge>
+                            ) : (
+                              <Button size="sm" variant="outline" onClick={() => toggleSession(s.id, s.status)}>
+                                Đánh dấu đã học
+                              </Button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </section>
                   );
                 })}
               </div>
@@ -301,7 +336,7 @@ export default function SelfStudyPage() {
             Smart Planner
           </CardTitle>
           <CardDescription>
-            Hệ thống tự động tính thời gian có thể tự học và phân bổ theo ưu tiên
+            Hệ thống dùng kế hoạch ưu tiên theo từng thứ để xếp lịch cho 7 ngày tiếp theo
           </CardDescription>
         </CardHeader>
         <CardContent>

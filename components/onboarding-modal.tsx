@@ -50,9 +50,8 @@ const steps = [
     icon: GraduationCap,
     title: 'Tự học thông minh',
     description:
-      'Nhấn nút "Tạo lịch tự động" để hệ thống tự động phân bổ thời gian tự học tối ưu. ' +
-      'Hệ thống ưu tiên bài tập trước, sau đó phân bổ tiếng Anh theo tỷ lệ mục tiêu (mặc định 50%), ' +
-      'còn lại cho các môn khác. Bạn luôn có thể chỉnh sửa thủ công.',
+      'Nhấn nút "Xếp lịch 7 ngày" để tạo lịch tự học theo kế hoạch ưu tiên đã cấu hình cho từng ngày. ' +
+      'Các phiên học tuân theo môn học, nội dung và khung giờ trong kế hoạch. Bạn luôn có thể chỉnh sửa thủ công.',
     color: 'text-emerald-500',
   },
   {

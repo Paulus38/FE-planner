@@ -74,8 +74,8 @@ const guides = [
     href: '/self-study',
     color: 'text-emerald-500',
     sections: [
-      'Nhấn "Tạo lịch tự động" để hệ thống tự phân bổ thời gian tự học tối ưu cho hôm nay.',
-      'Hệ thống ưu tiên: bài tập pending trước, sau đó tiếng Anh theo tỷ lệ mục tiêu, còn lại cho các môn khác.',
+      'Nhấn "Xếp lịch 7 ngày" để tạo lịch tự học theo kế hoạch ưu tiên đã cấu hình cho từng ngày trong tuần.',
+      'Các phiên học tuân theo môn, nội dung và khung giờ trong kế hoạch ưu tiên.',
       'Biểu đồ tròn hiển thị tỷ lệ phân bổ thời gian học trong tuần.',
       'Thanh cảnh báo cho biết tỷ lệ tiếng Anh đã đạt mục tiêu hay chưa.',
     ],
@@ -170,7 +170,7 @@ const tips = [
   {
     icon: Sparkles,
     title: 'Bắt đầu nhanh',
-    text: 'Khi đăng ký, dữ liệu mẫu đã được tạo sẵn. Chỉ cần vào trang "Tự học" và nhấn "Tạo lịch tự động" để có kế hoạch hôm nay.',
+    text: 'Khi đăng ký, dữ liệu mẫu đã được tạo sẵn. Vào trang "Tự học" và nhấn "Xếp lịch 7 ngày" để tạo lịch theo kế hoạch ưu tiên từng ngày.',
   },
   {
     icon: GraduationCap,
@@ -268,7 +268,7 @@ export default function HelpPage() {
           <Sparkles className="h-8 w-8 text-primary" />
           <p className="text-lg font-semibold">Sẵn sàng bắt đầu?</p>
           <p className="max-w-md text-sm text-muted-foreground">
-            Nhấn "Tạo lịch tự động" trong trang Tự học để hệ thống tạo kế hoạch học tập tối ưu cho bạn ngay hôm nay.
+            Nhấn &quot;Xếp lịch 7 ngày&quot; trong trang Tự học để hệ thống tạo lịch theo kế hoạch ưu tiên từng ngày.
           </p>
           <Link href="/self-study">
             <Button className="mt-2">

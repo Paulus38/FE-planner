@@ -363,6 +363,52 @@ export interface PlannedSession {
   skill?: string;
   duration_min: number;
   priority: number;
+  start_time?: string;
+  end_time?: string;
+}
+
+const WEEKDAY_KEYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+export function getPriorityPlanForWeekday(
+  weekday: number,
+  weeklyPlan: Record<string, unknown> | undefined,
+  subjects: StudySubject[],
+  sessionDurationMin: number
+): PlannedSession[] {
+  const entries = weeklyPlan?.[WEEKDAY_KEYS[weekday]];
+  if (!Array.isArray(entries)) return [];
+
+  return entries.flatMap((value): PlannedSession[] => {
+    if (!value || typeof value !== 'object') return [];
+
+    const entry = value as Record<string, unknown>;
+    if (typeof entry.activity !== 'string' || !entry.activity) return [];
+
+    const activity = entry.activity;
+    const subjectCode = activity === 'review_homework'
+      ? 'homework'
+      : activity === 'spiritual_journal'
+        ? 'journal'
+        : activity;
+    if (subjectCode === 'journal') return [];
+
+    const startTime = typeof entry.start === 'string' ? entry.start : undefined;
+    const endTime = typeof entry.end === 'string' ? entry.end : undefined;
+    const slotDuration = startTime && endTime ? calcDuration(startTime, endTime) : sessionDurationMin;
+    if (!Number.isFinite(slotDuration) || slotDuration < 15) return [];
+
+    const subject = subjects.find((item) => item.code === activity || item.code === subjectCode);
+    const focus = typeof entry.focus === 'string' ? entry.focus.trim() : '';
+
+    return [{
+      subject_code: subjectCode,
+      title: focus || subject?.name || (subjectCode === 'homework' ? 'Bài tập / Ôn bài' : activity),
+      duration_min: slotDuration,
+      priority: subjectCode === 'homework' ? 1 : subjectCode === 'english' ? 2 : 3,
+      start_time: startTime,
+      end_time: endTime,
+    }];
+  });
 }
 
 export function smartPlan(
@@ -495,12 +541,22 @@ export function generateStudySessions(
 
   for (const ps of plannedSessions) {
     if (cursor >= endTime) break;
+    const plannedStart = ps.start_time;
+    const plannedEnd = ps.end_time;
+    const hasPlannedSlot = !!plannedStart && !!plannedEnd;
+    const slotStart = hasPlannedSlot ? timeToMinutes(plannedStart) : cursor;
+    const slotEnd = hasPlannedSlot
+      ? Math.min(timeToMinutes(plannedEnd), endTime, journalStart)
+      : Math.min(endTime, journalStart);
+    if (slotStart >= slotEnd) continue;
+
+    let sessionCursor = Math.max(slotStart, startTime);
     let remaining = ps.duration_min;
-    while (remaining > 0 && cursor + sessionDuration <= journalStart) {
-      const dur = Math.min(sessionDuration, remaining, journalStart - cursor);
+    while (remaining > 0 && sessionCursor < slotEnd) {
+      const dur = Math.min(sessionDuration, remaining, slotEnd - sessionCursor);
       if (dur < 15) break;
-      const start = minutesToTime(cursor);
-      const end = minutesToTime(cursor + dur);
+      const start = minutesToTime(sessionCursor);
+      const end = minutesToTime(sessionCursor + dur);
       sessions.push({
         date: ds,
         start_time: start,
@@ -517,26 +573,9 @@ export function generateStudySessions(
         rescheduled_from: null,
       });
       remaining -= dur;
-      cursor += dur + breakDuration;
+      sessionCursor += dur + breakDuration;
     }
-  }
-
-  if (cursor < journalStart) {
-    sessions.push({
-      date: ds,
-      start_time: minutesToTime(cursor),
-      end_time: '21:20',
-      subject_code: 'homework',
-      skill: null,
-      title: 'Tổng kết / Chuẩn bị ngày mai',
-      planned_min: journalStart - cursor,
-      actual_min: null,
-      status: 'planned',
-      priority: 1,
-      note: null,
-      source: 'auto',
-      rescheduled_from: null,
-    });
+    if (!hasPlannedSlot) cursor = sessionCursor;
   }
 
   sessions.push({
