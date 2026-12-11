@@ -7,6 +7,7 @@ const nextConfig = {
   webpack: (config) => {
     config.cache = false;
     config.parallelism = 1;
+    config.resolve.alias.canvas = false;
     return config;
   },
 };

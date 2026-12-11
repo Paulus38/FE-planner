@@ -1,22 +1,19 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, FileUp, Loader2, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, Loader2, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
   deleteBookAnnotation,
   getBookAnnotations,
   getBookPdf,
   saveBookAnnotation,
-  saveBookPdf,
-  validateBookPdf,
   type BookAnnotation,
 } from '@/lib/book-library';
+import { PdfBookSpread } from '@/components/pdf-book-spread';
 import type { Book } from '@/lib/types';
 
 interface BookReaderProps {
@@ -29,9 +26,9 @@ interface BookReaderProps {
 export function BookReader({ book, onClose, onPageChange, onTotalPagesChange }: BookReaderProps) {
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [pdfName, setPdfName] = useState('');
-  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [annotations, setAnnotations] = useState<BookAnnotation[]>([]);
   const [page, setPage] = useState(1);
+  const [notePage, setNotePage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [noteType, setNoteType] = useState<BookAnnotation['type']>('quote');
   const [noteText, setNoteText] = useState('');
@@ -40,8 +37,8 @@ export function BookReader({ book, onClose, onPageChange, onTotalPagesChange }: 
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
 
   const pageAnnotations = useMemo(
-    () => annotations.filter((annotation) => annotation.page === page),
-    [annotations, page],
+    () => annotations.filter((annotation) => annotation.page === notePage),
+    [annotations, notePage],
   );
 
   useEffect(() => {
@@ -49,7 +46,10 @@ export function BookReader({ book, onClose, onPageChange, onTotalPagesChange }: 
 
     let active = true;
     setLoading(true);
-    setPage(Math.max(1, Math.min(book.current_page || 1, Math.max(1, book.total_pages))));
+    const savedPage = Math.max(1, Math.min(book.current_page || 1, Math.max(1, book.total_pages)));
+    const firstPage = Math.floor((savedPage - 1) / 2) * 2 + 1;
+    setPage(firstPage);
+    setNotePage(savedPage);
     setTotalPages(Math.max(1, book.total_pages));
     setPdfBlob(null);
     setPdfName('');
@@ -75,37 +75,15 @@ export function BookReader({ book, onClose, onPageChange, onTotalPagesChange }: 
     };
   }, [book]);
 
-  useEffect(() => {
-    if (!pdfBlob) {
-      setPdfUrl(null);
-      return;
-    }
-
-    const url = URL.createObjectURL(pdfBlob);
-    setPdfUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [pdfBlob]);
-
-  async function handlePdfImport(file?: File) {
-    if (!book || !file) return;
-    try {
-      await validateBookPdf(file);
-      await saveBookPdf(book.id, file);
-      setPdfName(file.name);
-      setPdfBlob(file);
-      toast.success('Đã thêm PDF vào thư viện trên thiết bị này.');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Không thể lưu tệp PDF.');
-    }
-  }
-
-  async function changePage(nextPage: number) {
-    const next = Math.max(1, Math.min(Math.max(1, totalPages), nextPage));
+  async function changePage(direction: -1 | 1) {
+    const next = Math.max(1, Math.min(Math.max(1, totalPages), page + direction * 2));
     if (next === page || savingPage || !book) return;
     setSavingPage(true);
     try {
-      await onPageChange(next);
+      const progressPage = Math.min(next + 1, totalPages);
+      await onPageChange(progressPage);
       setPage(next);
+      setNotePage(progressPage);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Không thể cập nhật trang đã đọc.');
     } finally {
@@ -121,26 +99,20 @@ export function BookReader({ book, onClose, onPageChange, onTotalPagesChange }: 
     const deltaX = x - start.x;
     const deltaY = y - start.y;
     if (Math.abs(deltaX) < 48 || Math.abs(deltaX) < Math.abs(deltaY) * 1.2) return;
-    void changePage(page + (deltaX < 0 ? 1 : -1));
+    void changePage(deltaX < 0 ? 1 : -1);
   }
 
-  async function saveTotalPages() {
-    if (!book) return;
-    if (!Number.isInteger(totalPages) || totalPages < 1) {
-      setTotalPages(Math.max(1, book.total_pages));
-      toast.error('Số trang phải lớn hơn 0.');
-      return;
+  const handlePdfPageCount = useCallback(async (count: number) => {
+    setTotalPages(count);
+    const currentPage = Math.min(book?.current_page || 0, count);
+    if (book && book.total_pages !== count) {
+      try {
+        await onTotalPagesChange(count, currentPage);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : 'Không thể cập nhật tổng số trang.');
+      }
     }
-
-    const currentPage = Math.min(page, totalPages);
-    try {
-      await onTotalPagesChange(totalPages, currentPage);
-      setPage(currentPage);
-    } catch (error) {
-      setTotalPages(Math.max(1, book.total_pages));
-      toast.error(error instanceof Error ? error.message : 'Không thể cập nhật tổng số trang.');
-    }
-  }
+  }, [book, onTotalPagesChange]);
 
   async function addAnnotation() {
     if (!book || !noteText.trim()) {
@@ -151,7 +123,7 @@ export function BookReader({ book, onClose, onPageChange, onTotalPagesChange }: 
     const annotation: BookAnnotation = {
       id: crypto.randomUUID(),
       bookId: book.id,
-      page,
+      page: notePage,
       type: noteType,
       text: noteText.trim(),
       createdAt: new Date().toISOString(),
@@ -186,24 +158,6 @@ export function BookReader({ book, onClose, onPageChange, onTotalPagesChange }: 
               {book?.author || 'Chưa có tác giả'}{pdfName ? ` · ${pdfName}` : ''}
             </p>
           </div>
-          {book && (
-            <div className="mr-2 flex shrink-0 items-center gap-2">
-              <Label htmlFor="reader-pdf-upload" className="sr-only">Chọn PDF</Label>
-              <Input
-                id="reader-pdf-upload"
-                type="file"
-                accept="application/pdf,.pdf"
-                className="hidden"
-                onChange={(event) => {
-                  void handlePdfImport(event.target.files?.[0]);
-                  event.target.value = '';
-                }}
-              />
-              <Button variant="outline" size="sm" onClick={() => document.getElementById('reader-pdf-upload')?.click()}>
-                <FileUp className="mr-2 h-4 w-4" /> {pdfBlob ? 'Đổi PDF' : 'Nhập PDF'}
-              </Button>
-            </div>
-          )}
         </DialogHeader>
 
         <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_minmax(0,0.7fr)] md:grid-cols-[minmax(0,1fr)_340px] md:grid-rows-1">
@@ -212,72 +166,56 @@ export function BookReader({ book, onClose, onPageChange, onTotalPagesChange }: 
               <div className="flex flex-1 items-center justify-center gap-2 text-muted-foreground">
                 <Loader2 className="h-5 w-5 animate-spin" /> Đang mở sách...
               </div>
-            ) : pdfUrl ? (
-              <div className="relative min-h-0 flex-1 bg-white">
-                <iframe
-                  key={`${book?.id}-${page}`}
-                  title={`Đọc ${book?.title || 'sách PDF'}`}
-                  src={`${pdfUrl}#page=${page}&toolbar=0`}
-                  className="absolute inset-0 h-full w-full border-0"
-                  tabIndex={-1}
-                />
-                <div
-                  role="region"
-                  aria-label="Vuốt sang trái hoặc phải để lật trang PDF. Có thể dùng phím mũi tên."
-                  tabIndex={0}
-                  className="absolute inset-0 z-10 touch-pan-y cursor-grab active:cursor-grabbing"
-                  onPointerDown={(event) => {
-                    swipeStart.current = { x: event.clientX, y: event.clientY };
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                  }}
-                  onPointerUp={(event) => handleSwipeEnd(event.clientX, event.clientY)}
-                  onPointerCancel={() => { swipeStart.current = null; }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                      event.preventDefault();
-                      void changePage(page + (event.key === 'ArrowRight' ? 1 : -1));
-                    }
-                  }}
+            ) : pdfBlob ? (
+              <div
+                role="region"
+                aria-label="Sách PDF. Vuốt ngang để lật hai trang."
+                tabIndex={0}
+                className="flex min-h-0 flex-1 flex-col touch-pan-y focus:outline-none"
+                onPointerDown={(event) => {
+                  swipeStart.current = { x: event.clientX, y: event.clientY };
+                }}
+                onPointerUp={(event) => handleSwipeEnd(event.clientX, event.clientY)}
+                onPointerCancel={() => { swipeStart.current = null; }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    void changePage(event.key === 'ArrowRight' ? 1 : -1);
+                  }
+                }}
+              >
+                <PdfBookSpread
+                  key={book?.id}
+                  file={pdfBlob}
+                  firstPage={page}
+                  selectedPage={notePage}
+                  onPageCount={handlePdfPageCount}
+                  onSelectPage={setNotePage}
                 />
               </div>
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
                 <BookOpen className="mb-4 h-12 w-12 text-muted-foreground/50" />
-                <p className="font-medium">Chưa có tệp PDF</p>
+                <p className="font-medium">Sách chưa có tệp PDF</p>
                 <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                  Nhập PDF để đọc và ghi chú theo từng trang. Tệp được lưu riêng trên trình duyệt của thiết bị này.
+                  Hãy nhập PDF từ thư viện sách để lưu và đọc cuốn sách này.
                 </p>
-                <Button className="mt-4" onClick={() => document.getElementById('reader-pdf-upload')?.click()}>
-                  <FileUp className="mr-2 h-4 w-4" /> Chọn tệp PDF
-                </Button>
               </div>
             )}
 
             <div className="flex shrink-0 items-center justify-center gap-3 border-t bg-background px-4 py-3">
               <p className="text-sm text-muted-foreground">
-                {pdfUrl ? 'Vuốt sang trái/phải để lật trang' : 'Nhập PDF để bắt đầu đọc'}
+                {pdfBlob ? 'Vuốt ngang để lật hai trang' : 'Nhập PDF từ thư viện để bắt đầu đọc'}
               </p>
               <span className="flex items-center gap-2 text-sm tabular-nums">
-                Trang {page} /
-                <Input
-                  type="number"
-                  min={1}
-                  aria-label="Tổng số trang"
-                  className="h-8 w-20 px-2 text-center"
-                  value={totalPages}
-                  onChange={(event) => setTotalPages(Number(event.target.value))}
-                  onBlur={() => void saveTotalPages()}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') event.currentTarget.blur();
-                  }}
-                />
+                Trang {page}{page + 1 <= totalPages ? `–${page + 1}` : ''} / {totalPages}
               </span>
             </div>
           </section>
 
           <aside className="flex min-h-0 flex-col border-l bg-background">
             <div className="border-b px-4 py-3">
-              <h2 className="font-semibold">Ghi chú trang {page}</h2>
+              <h2 className="font-semibold">Ghi chú trang {notePage}</h2>
               <p className="mt-1 text-xs text-muted-foreground">Lưu câu trích dẫn hoặc phần tóm tắt.</p>
             </div>
             <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">

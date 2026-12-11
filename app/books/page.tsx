@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAppData } from '@/hooks/use-app-data';
 import { supabase } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,11 +11,12 @@ import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
-import { BookMarked, Plus, Pencil, Trash2, BookOpen, Eye, CalendarDays } from 'lucide-react';
+import { BookMarked, Plus, Pencil, Trash2, BookOpen, Eye, CalendarDays, FileUp } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Book } from '@/lib/types';
 import { BookReader } from '@/components/book-reader';
 import { deleteBookLibraryData, saveBookPdf, validateBookPdf } from '@/lib/book-library';
+import { getPdfPageCount } from '@/lib/pdfjs';
 
 export default function BooksPage() {
   const { loading, refresh } = useAppData();
@@ -26,6 +27,8 @@ export default function BooksPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [selectedPdf, setSelectedPdf] = useState<File | null>(null);
+  const [importingPdf, setImportingPdf] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState({
     title: '',
     author: '',
@@ -49,6 +52,57 @@ export default function BooksPage() {
   useEffect(() => {
     loadBooks();
   }, [loadBooks]);
+
+  async function importPdf(file?: File) {
+    if (!file || importingPdf) return;
+    setImportingPdf(true);
+    try {
+      await validateBookPdf(file);
+      const totalPages = await getPdfPageCount(file);
+      const today = new Date().toISOString().split('T')[0];
+      const title = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || 'Sách mới';
+      const { data: inserted, error } = await supabase.from('books').insert({
+        title,
+        total_pages: totalPages,
+        current_page: 0,
+        daily_goal_pages: 10,
+        start_date: today,
+        status: 'reading',
+      });
+      if (error) {
+        toast.error('Không thể thêm sách vào thư viện.');
+        return;
+      }
+
+      const savedBook = Array.isArray(inserted) ? inserted[0] : inserted;
+      if (!savedBook?.id) {
+        toast.error('Sách đã được tạo nhưng hệ thống không trả về mã sách để lưu PDF.');
+        await loadBooks();
+        return;
+      }
+
+      try {
+        await saveBookPdf(savedBook.id, file);
+      } catch (error) {
+        const { error: rollbackError } = await supabase.from('books').delete().eq('id', savedBook.id);
+        toast.error(
+          rollbackError
+            ? `Không thể lưu PDF và cũng không thể gỡ sách vừa tạo: ${error instanceof Error ? error.message : 'Lỗi lưu trữ.'}`
+            : `Không thể lưu PDF: ${error instanceof Error ? error.message : 'Lỗi lưu trữ.'}`,
+        );
+        await loadBooks();
+        return;
+      }
+
+      toast.success(`Đã nhập “${title}” vào thư viện (${totalPages} trang).`);
+      await loadBooks();
+      refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Không thể nhập PDF.');
+    } finally {
+      setImportingPdf(false);
+    }
+  }
 
   function openAdd() {
     setEditingBook(null);
@@ -96,16 +150,26 @@ export default function BooksPage() {
       }
     }
 
+    let totalPages = form.total_pages;
+    if (selectedPdf) {
+      try {
+        totalPages = await getPdfPageCount(selectedPdf);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : 'Không thể đọc số trang trong PDF.');
+        return;
+      }
+    }
+    const currentPage = Math.min(form.current_page, totalPages);
     const data = {
       title: form.title.trim(),
       author: form.author.trim() || null,
-      total_pages: form.total_pages,
-      current_page: form.current_page,
+      total_pages: totalPages,
+      current_page: currentPage,
       daily_goal_pages: form.daily_goal_pages,
       start_date: form.start_date || null,
       target_date: form.target_date || null,
       note: form.note.trim() || null,
-      status: form.current_page >= form.total_pages ? 'completed' : 'reading',
+      status: currentPage >= totalPages ? 'completed' : 'reading',
       updated_at: new Date().toISOString(),
     };
 
@@ -203,9 +267,25 @@ export default function BooksPage() {
           </h1>
           <p className="mt-1 text-muted-foreground">Theo dõi tiến độ đọc</p>
         </div>
-        <Button onClick={openAdd}>
-          <Plus className="h-4 w-4" /> Thêm sách
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Input
+            ref={importInput}
+            type="file"
+            accept="application/pdf,.pdf"
+            className="hidden"
+            aria-label="Chọn PDF để nhập vào thư viện"
+            onChange={(event) => {
+              void importPdf(event.target.files?.[0]);
+              event.target.value = '';
+            }}
+          />
+          <Button variant="outline" disabled={importingPdf} onClick={() => importInput.current?.click()}>
+            <FileUp className="h-4 w-4" /> {importingPdf ? 'Đang nhập PDF...' : 'Nhập PDF'}
+          </Button>
+          <Button onClick={openAdd}>
+            <Plus className="h-4 w-4" /> Thêm sách
+          </Button>
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
@@ -426,7 +506,7 @@ export default function BooksPage() {
               <div className="space-y-2">
                 <Label>Tổng số trang</Label>
                 <Input type="number" value={form.total_pages} onChange={(e) => setForm({ ...form, total_pages: parseInt(e.target.value) || 0 })} />
-                <p className="text-xs text-muted-foreground">Nhập đúng số trang của PDF để nút lật trang và tiến độ hoạt động chính xác.</p>
+                <p className="text-xs text-muted-foreground">Nhập đúng số trang của PDF để tiến độ đọc hoạt động chính xác.</p>
               </div>
               <div className="space-y-2">
                 <Label>Trang hiện tại</Label>
