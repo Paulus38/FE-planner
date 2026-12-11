@@ -14,14 +14,18 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { BookMarked, Plus, Pencil, Trash2, BookOpen, Eye, CalendarDays } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Book } from '@/lib/types';
+import { BookReader } from '@/components/book-reader';
+import { deleteBookLibraryData, saveBookPdf, validateBookPdf } from '@/lib/book-library';
 
 export default function BooksPage() {
   const { loading, refresh } = useAppData();
   const [books, setBooks] = useState<Book[]>([]);
   const [filter, setFilter] = useState<'all' | 'reading' | 'completed' | 'paused'>('all');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+  const [readingBook, setReadingBook] = useState<Book | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
+  const [selectedPdf, setSelectedPdf] = useState<File | null>(null);
   const [form, setForm] = useState({
     title: '',
     author: '',
@@ -48,6 +52,7 @@ export default function BooksPage() {
 
   function openAdd() {
     setEditingBook(null);
+    setSelectedPdf(null);
     setForm({
       title: '',
       author: '',
@@ -63,6 +68,7 @@ export default function BooksPage() {
 
   function openEdit(book: Book) {
     setEditingBook(book);
+    setSelectedPdf(null);
     setForm({
       title: book.title,
       author: book.author || '',
@@ -81,6 +87,14 @@ export default function BooksPage() {
       toast.error('Vui lòng nhập tên sách.');
       return;
     }
+    if (selectedPdf) {
+      try {
+        await validateBookPdf(selectedPdf);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : 'Tệp PDF không hợp lệ.');
+        return;
+      }
+    }
 
     const data = {
       title: form.title.trim(),
@@ -95,22 +109,42 @@ export default function BooksPage() {
       updated_at: new Date().toISOString(),
     };
 
+    let savedBookId = editingBook?.id;
     if (editingBook) {
       const { error } = await supabase.from('books').update(data).eq('id', editingBook.id);
       if (error) { toast.error('Không thể cập nhật.'); return; }
-      toast.success('Đã cập nhật sách.');
     } else {
-      const { error } = await supabase.from('books').insert(data);
+      const { data: inserted, error } = await supabase.from('books').insert(data);
       if (error) { toast.error('Không thể thêm sách.'); return; }
-      toast.success('Đã thêm sách.');
+      savedBookId = Array.isArray(inserted) ? inserted[0]?.id : inserted?.id;
     }
 
+    if (selectedPdf && savedBookId) {
+      try {
+        await saveBookPdf(savedBookId, selectedPdf);
+      } catch (error) {
+        toast.error(error instanceof Error ? `Đã lưu thông tin sách nhưng không thể lưu PDF: ${error.message}` : 'Đã lưu thông tin sách nhưng không thể lưu PDF.');
+        setDialogOpen(false);
+        loadBooks();
+        refresh();
+        return;
+      }
+    } else if (selectedPdf && !savedBookId) {
+      toast.error('Đã lưu sách nhưng không thể xác định mã sách để lưu PDF.');
+      setDialogOpen(false);
+      loadBooks();
+      refresh();
+      return;
+    }
+
+    toast.success(editingBook ? 'Đã cập nhật sách.' : 'Đã thêm sách.');
     setDialogOpen(false);
+    setSelectedPdf(null);
     loadBooks();
     refresh();
   }
 
-  async function updatePage(book: Book, newPage: number) {
+  async function updatePage(book: Book, newPage: number, notify = true, refreshApp = true): Promise<boolean> {
     const clamped = Math.max(0, Math.min(newPage, book.total_pages));
     const { error } = await supabase.from('books')
       .update({
@@ -119,15 +153,24 @@ export default function BooksPage() {
         updated_at: new Date().toISOString(),
       })
       .eq('id', book.id);
-    if (error) { toast.error('Không thể cập nhật.'); return; }
-    toast.success('Đã cập nhật trang.');
+    if (error) {
+      if (notify) toast.error('Không thể cập nhật.');
+      return false;
+    }
+    if (notify) toast.success('Đã cập nhật trang.');
     loadBooks();
-    refresh();
+    if (refreshApp) refresh();
+    return true;
   }
 
   async function handleDelete(id: string) {
     const { error } = await supabase.from('books').delete().eq('id', id);
     if (error) { toast.error('Không thể xóa.'); return; }
+    try {
+      await deleteBookLibraryData(id);
+    } catch (cleanupError) {
+      toast.error(cleanupError instanceof Error ? `Đã xóa sách nhưng không thể xóa tệp PDF hoặc ghi chú khỏi thiết bị: ${cleanupError.message}` : 'Đã xóa sách nhưng không thể dọn dữ liệu cục bộ.');
+    }
     toast.success('Đã xóa sách.');
     loadBooks();
     refresh();
@@ -256,19 +299,24 @@ export default function BooksPage() {
                     )}
                   </div>
 
-                  {remaining > 0 && (
-                    <div className="flex items-center gap-2 pt-2">
-                      <Button size="sm" variant="outline" onClick={() => updatePage(book, book.current_page - book.daily_goal_pages)}>
-                        -{book.daily_goal_pages}
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={() => updatePage(book, book.current_page + 1)}>
-                        +1
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={() => updatePage(book, book.current_page + book.daily_goal_pages)}>
-                        +{book.daily_goal_pages}
-                      </Button>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-2">
+                    <Button size="sm" onClick={() => setReadingBook(book)}>
+                      <BookOpen className="mr-1 h-4 w-4" /> Đọc sách
+                    </Button>
+                    {remaining > 0 && (
+                      <>
+                        <Button size="sm" variant="outline" onClick={() => updatePage(book, book.current_page - book.daily_goal_pages)}>
+                          -{book.daily_goal_pages}
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => updatePage(book, book.current_page + 1)}>
+                          +1
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => updatePage(book, book.current_page + book.daily_goal_pages)}>
+                          +{book.daily_goal_pages}
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {book.note && (
@@ -360,10 +408,25 @@ export default function BooksPage() {
               <Label>Tác giả</Label>
               <Input value={form.author} onChange={(e) => setForm({ ...form, author: e.target.value })} />
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="book-pdf-upload">Tệp PDF (không bắt buộc)</Label>
+              <Input
+                key={`${editingBook?.id || 'new'}-${dialogOpen}`}
+                id="book-pdf-upload"
+                type="file"
+                accept="application/pdf,.pdf"
+                onChange={(event) => setSelectedPdf(event.target.files?.[0] || null)}
+              />
+              <p className="text-xs text-muted-foreground">
+                PDF và ghi chú được lưu trên trình duyệt của thiết bị này.
+                {editingBook && ' Chọn tệp mới để thay PDF hiện tại.'}
+              </p>
+            </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Tổng số trang</Label>
                 <Input type="number" value={form.total_pages} onChange={(e) => setForm({ ...form, total_pages: parseInt(e.target.value) || 0 })} />
+                <p className="text-xs text-muted-foreground">Nhập đúng số trang của PDF để nút lật trang và tiến độ hoạt động chính xác.</p>
               </div>
               <div className="space-y-2">
                 <Label>Trang hiện tại</Label>
@@ -397,6 +460,29 @@ export default function BooksPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <BookReader
+        book={readingBook}
+        onClose={() => setReadingBook(null)}
+        onPageChange={async (page) => {
+          if (!readingBook) return;
+          const saved = await updatePage(readingBook, page, false, false);
+          if (!saved) throw new Error('Không thể cập nhật trang đã đọc.');
+        }}
+        onTotalPagesChange={async (totalPages, currentPage) => {
+          if (!readingBook) return;
+          const data: Pick<Book, 'total_pages' | 'current_page' | 'status' | 'updated_at'> = {
+            total_pages: totalPages,
+            current_page: currentPage,
+            status: currentPage >= totalPages ? 'completed' : 'reading',
+            updated_at: new Date().toISOString(),
+          };
+          const { error } = await supabase.from('books').update(data).eq('id', readingBook.id);
+          if (error) throw new Error('Không thể cập nhật tổng số trang.');
+          setBooks((current) => current.map((book) => book.id === readingBook.id ? { ...book, ...data } : book));
+          setReadingBook((current) => current?.id === readingBook.id ? { ...current, ...data } : current);
+        }}
+      />
     </div>
   );
 }
